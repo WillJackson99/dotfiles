@@ -1,4 +1,5 @@
-# Windows installer for these dotfiles: psmux, NvChad, oh-my-posh (atomic).
+# Windows installer for these dotfiles: psmux, NvChad, oh-my-posh (atomic),
+# FiraCode Nerd Font (Windows Terminal + VS Code).
 #
 #   irm https://raw.githubusercontent.com/WillJackson99/dotfiles/main/install.ps1 | iex
 #
@@ -71,6 +72,111 @@ function Set-ProfileBlock($path, $body) {
     }
     [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $true))
     Info "updated $path"
+}
+
+function Test-FontInstalled($filePrefix) {
+    $dirs = @("$env:LOCALAPPDATA\Microsoft\Windows\Fonts", "$env:WINDIR\Fonts")
+    foreach ($dir in $dirs) {
+        if (Get-ChildItem $dir -Filter "$filePrefix*.ttf" -ErrorAction SilentlyContinue) { return $true }
+    }
+    return $false
+}
+
+# Installs a Nerd Font for the current user (no admin needed): copies the .ttf
+# files into the per-user font folder, registers them under HKCU and tells
+# Windows about them so apps started afterwards can use them.
+function Install-NerdFont($zipName, $filePrefix) {
+    if (Test-FontInstalled $filePrefix) { Info "$filePrefix already installed"; return $true }
+
+    $tmp = Join-Path ([IO.Path]::GetTempPath()) "nerdfont-$stamp"
+    $zip = "$tmp.zip"
+    $url = "https://github.com/ryanoasis/nerd-fonts/releases/latest/download/$zipName.zip"
+    try {
+        # Windows PowerShell 5.1 defaults to TLS 1.0, which GitHub refuses
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Info "downloading $url"
+        $oldProgress = $ProgressPreference
+        $ProgressPreference = 'SilentlyContinue'   # the progress bar makes 5.1 downloads crawl
+        try { Invoke-WebRequest $url -OutFile $zip -UseBasicParsing }
+        finally { $ProgressPreference = $oldProgress }
+        Expand-Archive $zip $tmp -Force
+
+        $fontDir = "$env:LOCALAPPDATA\Microsoft\Windows\Fonts"
+        $regKey = 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\Fonts'
+        New-Item -ItemType Directory -Force $fontDir | Out-Null
+        if (-not (Test-Path $regKey)) { New-Item $regKey -Force | Out-Null }
+        if (-not ('DotfilesFontApi' -as [type])) {
+            Add-Type -Namespace '' -Name DotfilesFontApi -MemberDefinition @'
+[DllImport("gdi32.dll", CharSet = CharSet.Unicode)]
+public static extern int AddFontResource(string file);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)]
+public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint msg, IntPtr wParam, IntPtr lParam, uint flags, uint timeout, out IntPtr result);
+'@
+        }
+
+        $files = Get-ChildItem $tmp -Recurse -Filter "$filePrefix*.ttf"
+        if (-not $files) { throw "no $filePrefix*.ttf files in $zipName.zip" }
+        foreach ($f in $files) {
+            $dst = Join-Path $fontDir $f.Name
+            Copy-Item $f.FullName $dst -Force
+            New-ItemProperty $regKey -Name "$($f.BaseName) (TrueType)" -Value $dst -PropertyType String -Force | Out-Null
+            [DotfilesFontApi]::AddFontResource($dst) | Out-Null
+        }
+        # WM_FONTCHANGE to all top-level windows
+        $r = [IntPtr]::Zero
+        [DotfilesFontApi]::SendMessageTimeout([IntPtr]0xffff, 0x1D, [IntPtr]::Zero, [IntPtr]::Zero, 2, 1000, [ref]$r) | Out-Null
+        Info "installed $($files.Count) font files to $fontDir"
+        return $true
+    } catch {
+        Warn "direct font install failed: $($_.Exception.Message)"
+        return $false
+    } finally {
+        Remove-Item $zip, $tmp -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Sets "key": value in a JSONC file (VS Code settings) by text replacement, so
+# comments and formatting survive. $value is a JSON literal, e.g. '"Foo"'.
+function Set-JsoncSetting([string]$text, [string]$key, [string]$value) {
+    $pattern = '("' + [regex]::Escape($key) + '"\s*:\s*)("(?:[^"\\]|\\.)*"|[^,}\r\n]+)'
+    if ($text -match $pattern) {
+        return [regex]::Replace($text, $pattern, { param($m) $m.Groups[1].Value + $value })
+    }
+    $brace = $text.IndexOf('{')
+    if ($brace -lt 0) { return "{`r`n    `"$key`": $value`r`n}`r`n" }
+    $rest = $text.Substring($brace + 1)
+    $comma = if ($rest -match '^\s*\}') { '' } else { ',' }
+    return $text.Substring(0, $brace + 1) + "`r`n    `"$key`": $value$comma" + $rest
+}
+
+function Set-VSCodeFont($face) {
+    # Stable and Insiders; only touch editions that are installed
+    $editions = @(
+        @{ Dir = "$env:APPDATA\Code"; Cmd = 'code' },
+        @{ Dir = "$env:APPDATA\Code - Insiders"; Cmd = 'code-insiders' }
+    )
+    $found = $false
+    foreach ($ed in $editions) {
+        if (-not ((Test-Path $ed.Dir) -or (Test-Command $ed.Cmd))) { continue }
+        $found = $true
+        $path = Join-Path $ed.Dir 'User\settings.json'
+        try {
+            New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null
+            $text = ''
+            if (Test-Path $path) {
+                $text = [IO.File]::ReadAllText($path)
+                Copy-Item $path "$path.bak-$stamp"
+            }
+            if (-not $text.Trim()) { $text = "{`r`n}`r`n" }
+            $text = Set-JsoncSetting $text 'editor.fontFamily' "`"'$face', Consolas, 'Courier New', monospace`""
+            $text = Set-JsoncSetting $text 'terminal.integrated.fontFamily' "`"'$face'`""
+            [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))
+            Info "set VS Code editor and terminal font to '$face' ($path)"
+        } catch {
+            Warn "could not update $path ($($_.Exception.Message)); set the VS Code font to '$face' by hand"
+        }
+    }
+    if (-not $found) { Info 'VS Code not found; skipping' }
 }
 
 function Set-TerminalFont($face) {
@@ -153,13 +259,15 @@ if (-not $SkipPackages) {
 
 if (-not $SkipFont) {
     Step "Installing $fontFace"
-    if (Test-Command oh-my-posh) {
-        oh-my-posh font install FiraCode --user
-        if ($LASTEXITCODE -ne 0) { Warn 'font install failed; install FiraCode Nerd Font from nerdfonts.com' }
-    } else {
-        Warn 'oh-my-posh not on PATH yet; open a new terminal and run: oh-my-posh font install FiraCode --user'
+    $fontOk = Install-NerdFont 'FiraCode' 'FiraCodeNerdFont'
+    if (-not $fontOk -and (Test-Command oh-my-posh)) {
+        Info 'falling back to oh-my-posh font install'
+        oh-my-posh font install FiraCode --headless
+        $fontOk = ($LASTEXITCODE -eq 0)
     }
+    if (-not $fontOk) { Warn "font install failed; install $fontFace from https://www.nerdfonts.com/font-downloads" }
     Set-TerminalFont $fontFace
+    Set-VSCodeFont $fontFace
 }
 
 # --- 3. Configs -------------------------------------------------------------
