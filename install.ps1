@@ -170,8 +170,9 @@ function Set-VSCodeFont($face) {
             if (-not $text.Trim()) { $text = "{`r`n}`r`n" }
             $text = Set-JsoncSetting $text 'editor.fontFamily' "`"'$face', Consolas, 'Courier New', monospace`""
             $text = Set-JsoncSetting $text 'terminal.integrated.fontFamily' "`"'$face'`""
+            $text = Set-JsoncSetting $text 'editor.fontLigatures' 'true'
             [IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))
-            Info "set VS Code editor and terminal font to '$face' ($path)"
+            Info "set VS Code editor and terminal font to '$face' with ligatures ($path)"
         } catch {
             Warn "could not update $path ($($_.Exception.Message)); set the VS Code font to '$face' by hand"
         }

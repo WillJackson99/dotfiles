@@ -27,7 +27,8 @@ This:
 1. clones the repo to `~\dotfiles` (or pulls it if it's already there)
 2. installs Git, Neovim, oh-my-posh, psmux, ripgrep and zig with winget
 3. installs FiraCode Nerd Font for the current user (no admin needed) and sets it as
-   the font in Windows Terminal and VS Code (editor + integrated terminal)
+   the font in Windows Terminal and VS Code (editor + integrated terminal, with
+   ligatures on in the editor)
 4. copies the configs into place, backing up anything already there as `*.bak-<timestamp>`
 5. adds the oh-my-posh atomic prompt to both Windows PowerShell and PowerShell 7 profiles
 6. installs the NvChad plugins
